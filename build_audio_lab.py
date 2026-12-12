@@ -1,0 +1,4 @@
+from pathlib import Path
+import PyInstaller.__main__,imageio_ffmpeg
+root=Path(__file__).parent
+PyInstaller.__main__.run([str(root/'audio_lab.py'),'--name','ClipDipAudioLab','--windowed','--onedir','--noconfirm','--distpath',str(root/'audio-lab-0.1.6'),'--workpath',str(root/'.audio-build'),'--specpath',str(root/'.audio-build'),'--add-binary',imageio_ffmpeg.get_ffmpeg_exe()+';imageio_ffmpeg/binaries',*[v for k in ('small0','final0') for v in ('--add-data',str(Path.home()/'.cache'/'torch'/'hub'/'checkpoints'/('beat_this-'+k+'.ckpt'))+';.')],'--copy-metadata','beat-this','--collect-all','librosa','--collect-all','beat_this','--exclude-module','PySide6.QtWebEngineCore','--exclude-module','PySide6.QtWebEngineWidgets','--exclude-module','matplotlib','--exclude-module','pandas','--exclude-module','IPython'])

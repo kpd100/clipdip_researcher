@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+.audio-build/
+.audio-check/
+audio-lab-*/
+*.audiolab
+*.ckpt
+*.log
+*.wav
+*.mp3
+*.flac
+*.m4a
+*.ogg
+*.exe
+.env
