@@ -13,6 +13,6 @@ r.save(folder/'test.audiolab',folder/'test.wav',meta,arrays)
 audio,m,a=r.load(folder/'test.audiolab',folder)
 assert m['markers']==meta['markers'] and np.array_equal(a['spectrum'],arrays['spectrum'])
 app=QApplication([]);w=Window();w.path=audio;w.meta=m;w.arrays=a;w.present();w.show();app.processEvents()
-assert w.begin.value()==2 and w.end.value()==5
-assert len(m["runs"])==2 and w.split.count()==3
+assert w.lo==2 and w.hi==5
+assert len(m["runs"])==2 and w.split.count()==2
 w.grab().save(str(folder/'screen.png'));w.dirty=False;w.close();print('PASS',meta['engine'],meta['bpm'],meta['warnings'],flush=True)

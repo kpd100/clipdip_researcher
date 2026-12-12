@@ -1,21 +1,35 @@
 import numpy as np
 from PySide6.QtCore import Qt,QRectF
 from PySide6.QtGui import QColor,QPainter,QImage
-from PySide6.QtWidgets import QWidget,QMenu,QPushButton
+from PySide6.QtWidgets import QWidget,QMenu,QPushButton,QWidgetAction,QCheckBox,QGridLayout,QLabel
 from diagnostics import BANDS
+from structure import COLORS,reviewed
+
+LANE_NAMES={'Audio Lab':'Динамика','All-In-One':'Секции','librosa':'Повторы','Вручную':'Мои области'}
 
 class Plot(QWidget):
  def __init__(self,w,controls):
   super().__init__()
   self.w=w
   self.setMinimumHeight(190)
-  self.setToolTip('Колесо — масштаб • Shift / Ctrl + щелчок — начало / конец участка')
+  self.setToolTip('Щелчок — перемотка • Протянуть мышью — выделить • Колесо — масштаб')
+  self.setMouseTracking(True);self.anchor=None
   menu=QMenu(self)
-  b=QPushButton('Дорожки ▾');controls.addWidget(b);b.setMenu(menu)
+  self.button=QPushButton('Дорожки');controls.addWidget(self.button);self.button.setMenu(menu)
+  panel=QWidget();panel.setMinimumWidth(310);grid=QGridLayout(panel);grid.setHorizontalSpacing(28);grid.setVerticalSpacing(12)
+  grid.addWidget(QLabel('ОСНОВНЫЕ'),0,0);grid.addWidget(QLabel('ЧАСТОТЫ'),0,1)
+  grid.addWidget(w.beats,9,0,1,2)
+  holder=QWidgetAction(menu);holder.setDefaultWidget(panel);menu.addAction(holder)
   self.layers={}
   for key,title in [('wave','Волна'),('spectrum','Спектр'),('rms','RMS'),('bass','Бас'),('percussion','Ударные'),('harmony','Гармония'),('brightness','Яркость'),('regions','Структура ≈')]+[(i,f'{lo}–{hi} Гц') for i,(lo,hi) in enumerate(zip(BANDS,BANDS[1:]))]:
-   action=menu.addAction(title);action.setCheckable(True);action.setChecked(key!='rms' and isinstance(key,str));action.toggled.connect(self.update)
+   action=QCheckBox(title)
+   grid.addWidget(action,key+1 if isinstance(key,int) else len(self.layers)+1,int(isinstance(key,int)))
+   action.setChecked(key!='rms' and isinstance(key,str));action.toggled.connect(self.refresh)
    self.layers[key]=action
+  self.refresh()
+ def refresh(self):
+  self.button.setText('Дорожки · %d'%sum(a.isChecked() and a.isEnabled() for a in self.layers.values()))
+  self.update()
  def rebuild(self):
   a=self.w.arrays
   db=a['spectrum'];v=np.clip((db+80)/80,0,1)
@@ -33,9 +47,10 @@ class Plot(QWidget):
     act.setEnabled(k<len(a['bands']))
     if act.isEnabled():act.setText(['20–250 Гц','250–2000 Гц','2–11 кГц'][k] if old else f'{BANDS[k]}–{BANDS[k+1]} Гц')
    else:act.setEnabled(k in a or k=='bass' or k=='regions')
-  self.update()
+  self.refresh()
  def fraction(self,e):return max(0,min(1,(e.position().x()-113)/max(1,self.width()-125)))
  def paintEvent(self,e):
+  self.boxes=[]
   p=QPainter(self);w=self.w;p.fillRect(self.rect(),QColor('#101820'));p.setPen(QColor('#b2c4d2'))
   if not w.meta:
    p.drawText(self.rect(),Qt.AlignmentFlag.AlignCenter,'Откройте трек или сохранённое исследование');return
@@ -53,9 +68,14 @@ class Plot(QWidget):
     y+=18
   visible=[k for k,v in self.layers.items() if v.isEnabled() and v.isChecked()]
   if not visible:p.drawText(120,y+30,'Выберите графики в меню «Дорожки»');return
-  height=(self.height()-y-6)/(len(visible)+int('spectrum' in visible))
+  rows=m.get('events',[]) if w.review.original.isChecked() else reviewed(m)
+  lanes=list(dict.fromkeys(r['source'] for r in rows if r.get('status')!='Отклонено'))
+  lanes.sort(key=lambda name:list(LANE_NAMES).index(name) if name in LANE_NAMES else len(LANE_NAMES))
+  multi=max(1,len(lanes)) if 'regions' in visible else 1
+  height=(self.height()-y-6)/(len(visible)+int('spectrum' in visible)+multi-1)
   for k in visible:
-   h=height*(2 if k=='spectrum' else 1);p.setPen(QColor('#b9c9d6'));p.drawText(7,int(y+h/2+4),self.layers[k].text())
+   h=height*(2 if k=='spectrum' else multi if k=='regions' else 1);p.setPen(QColor('#b9c9d6'))
+   if k!='regions' or not lanes:p.drawText(7,int(y+h/2+4),self.layers[k].text())
    p.fillRect(QRectF(113,y,width,h-2),QColor('#192531'))
    if k=='spectrum':
     p.drawImage(QRectF(113,y,width,h-2),self.image,QRectF(w.offset/duration*self.image.width(),0,w.span/duration*self.image.width(),self.image.height()))
@@ -65,17 +85,31 @@ class Plot(QWidget):
      for col,v in enumerate(self.activity[idx]):
       p.setPen(QColor(27,int(50+65*v),int(69+55*v)))
       p.drawLine(113+col,int(y),113+col,int(y+h-3))
-    events=[r for r in m.get('regions',[]) if r[1]>w.offset and r[0]<w.offset+w.span]
-    if not events:
-     label='Нет событий в этом масштабе' if m.get('regions') else 'Бас и ударные · светлее = активнее · явных ям не найдено'
-     if 'regions' not in m:label='Старое исследование · нажмите «Пересчитать ритм и структуру»'
-     p.setPen(QColor('#ffffff'));p.drawText(120,int(y+h/2+4),label)
-    p.setPen(QColor('#ffffff'))
-    for start,end,kind in events:
-     left=max(113,x(start));right=min(113+width,x(end))
+    for index,source in enumerate(lanes):
+     top=y+index*height
+     title=LANE_NAMES.get(source,source)
+     if source.startswith('Архив · '):title='Архив · '+LANE_NAMES.get(source[8:],source[8:])
+     p.setPen(QColor('#101820'));p.drawLine(0,int(top),self.width(),int(top))
+     p.setPen(QColor('#e3edf6'))
+     title=p.fontMetrics().elidedText(title,Qt.TextElideMode.ElideRight,102)
+     p.drawText(7,int(top+height/2+(0 if height>=34 else 4)),title)
+     if height>=34 and source in ('Audio Lab','All-In-One','librosa'):
+      p.setPen(QColor('#90aabd'));p.drawText(7,int(top+height/2+14),source)
+    p.setPen(QColor('#e3edf6'))
+    if 'events' not in m:
+     p.drawText(120,int(y+h/2),'Для разметки 0.2 нажмите «Пересчитать»')
+    elif not lanes:p.drawText(120,int(y+h/2),'Нет активных событий')
+    for idx,r in enumerate(rows):
+     if r.get('status')=='Отклонено':continue
+     left=max(113,x(r['start']));right=min(113+width,x(r['end']))
      if left>=right:continue
-     p.fillRect(QRectF(left,y,right-left,h-2),QColor({'Яма':'#365886','Рост':'#84613e','Возврат':'#27766c'}[kind]))
-     if right-left>60:p.drawText(left+3,int(y+h/2+4),kind)
+     top=y+height*lanes.index(r['source'])
+     rect=QRectF(left,top,right-left,max(1,height-2))
+     self.boxes.append((rect,idx))
+     p.fillRect(rect,QColor(COLORS.get(r['kind'],'#32546a')))
+     p.setPen(QColor('#ffffff'))
+     if w.review.list.currentRow()==idx:p.drawRect(rect)
+     if right-left>32:p.drawText(rect.adjusted(3,0,0,0),Qt.AlignmentFlag.AlignVCenter,r['kind'])
    else:
     curve=a['bands'][k] if isinstance(k,int) else a['bands'][1 if len(a['bands'])==7 else 0] if k=='bass' else a[k]
     idx=np.clip((np.linspace(w.offset,w.offset+w.span,width+1)*len(curve)/duration).astype(int),0,len(curve)-1)
@@ -93,20 +127,49 @@ class Plot(QWidget):
      elif prev is not None:p.drawLine(xx-1,prev,xx,yy)
      prev=yy
    y+=h
-  left=max(113,x(w.begin.value()));right=min(113+width,x(w.end.value()))
-  if right>left:p.fillRect(left,22,right-left,self.height()-22,QColor(100,185,235,32))
+  left=max(113,x(w.lo));right=min(113+width,x(w.hi))
+  if right>left:p.fillRect(left,22,right-left,self.height()-22,QColor(100,185,235,54))
+  if w.hi>w.lo:
+   for bound in [x(w.lo),x(w.hi)]:
+    if 113<=bound<=113+width:
+     p.fillRect(bound-1,21,2,self.height()-21,QColor('#63dcca'))
+     p.fillRect(bound-4,20,8,11,QColor('#63dcca'))
   for mark in m['markers']:
    xx=x(mark['time'])
    if 113<=xx<=113+width:p.setPen(QColor('#ff9f70'));p.drawLine(xx,21,xx,self.height());p.drawText(xx+3,36,mark['text'][:25])
-  xx=x(w.player.position()/1000)
+  xx=x(w.playhead()/1000)
   if 113<=xx<=113+width:p.setPen(QColor('white'));p.drawLine(xx,20,xx,self.height())
+ def hit(self,e):
+  w=self.w
+  if w.hi<=w.lo:return None
+  t=w.offset+self.fraction(e)*w.span
+  if min(abs(t-w.lo),abs(t-w.hi))*(self.width()-125)/w.span>5:return None
+  return w.hi if abs(t-w.lo)<abs(t-w.hi) else w.lo
  def mousePressEvent(self,e):
   w=self.w
-  if not w.meta or e.position().x()<113:return
-  t=w.offset+self.fraction(e)*w.span
-  if e.modifiers()&Qt.KeyboardModifier.ShiftModifier:w.begin.setValue(t)
-  elif e.modifiers()&Qt.KeyboardModifier.ControlModifier:w.end.setValue(t)
-  else:w.player.setPosition(round(t*1000))
+  if not w.meta or e.position().x()<113 or e.button()!=Qt.MouseButton.LeftButton:return
+  if self.hit(e) is None:
+   for rect,index in reversed(self.boxes):
+    if rect.contains(e.position()):
+     w.events_button.setChecked(True);w.review.list.setCurrentRow(index);return
+  self.press=e.position().x();self.dragging=False
+  self.anchor=self.hit(e)
+  if self.anchor is None:self.anchor=w.offset+self.fraction(e)*w.span
+ def mouseMoveEvent(self,e):
+  w=self.w
+  if self.anchor is None:
+   self.setCursor(Qt.CursorShape.SizeHorCursor if self.hit(e)!=None else Qt.CursorShape.CrossCursor)
+   return
+  if abs(e.position().x()-self.press)>=3:self.dragging=True
+  if self.dragging:w.set_range(self.anchor,w.offset+self.fraction(e)*w.span)
+ def mouseReleaseEvent(self,e):
+  if self.anchor is None:return
+  w=self.w
+  self.mouseMoveEvent(e)
+  if not self.dragging:
+   w.selection_playing=False
+   w.seek(round((w.offset+self.fraction(e)*w.span)*1000))
+  self.anchor=None
  def wheelEvent(self,e):
   w=self.w
   if not w.meta:return
